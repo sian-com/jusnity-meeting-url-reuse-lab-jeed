@@ -1,4 +1,4 @@
-name: jusnity-meeting-url-reuse
+name: jusnity-meeting-url-reuse-main
 
 services:
   db:

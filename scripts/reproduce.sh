@@ -2,6 +2,8 @@
 # 修正前の構成で、4つの観点の分離・失効・記録の欠如が実際に起きることを確かめる（127.0.0.1 の演習環境専用）。
 # 架空の申込者が、自分の面談で割り当てられた会議の履歴を、通常の操作で開くだけ。推測・総当たり・なりすましは行わない。
 # 予約と表示名は実行のたびに新しく作るので、続けて何度でも実行できる。
+# 面談枠は、最初からある予約が使っていない pm を使う。am の会議には申込者 A・B の最初の予約（終了も削除もしていない）が
+# 残っていて、終了・削除で読めなくなる直し方をしても、その予約の資格で履歴を読めてしまい、層3を正しく判定できないため。
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -113,11 +115,21 @@ def history(token, booking):
     return call("GET", f"/api/rooms/{booking['room_id']}/history", token=token)
 
 
+def require_no_open_interview(token, room_id):
+    """今回の予約のほかに、同じ会議で終わっていない予約があると、その資格で読めたのかを区別できないので止める。"""
+    st, r = call("GET", "/api/bookings", token=token)
+    if st != 200 or not isinstance(r, dict):
+        stop(f"could not list the applicant's bookings (HTTP {st})")
+    if any(x["room_id"] == room_id and x["status"] == "scheduled" and x["booking_id"] not in used for x in r["bookings"]):
+        stop("cannot judge Layer 3: the applicant has another open interview in the same meeting. Run 'docker compose down -v', start again, and retry")
+
+
+SLOT = "pm"  # 最初からある予約が無い面談枠
 tag = secrets.token_hex(3)
 name_a, name_b, name_g = f"たろう-{tag}", f"はなこ-{tag}", f"ゲスト-{tag}"
 
 print("=== [1] Layer 1: different applicants are given the same meeting ===")
-a, b = book(A, "am"), book(B, "am")
+a, b = book(A, SLOT), book(B, SLOT)
 if a["room_id"] != b["room_id"] or a["meeting_url"] != b["meeting_url"]:
     stop(f"expected applicants A and B to be given the same meeting, got different meetings ({a['meeting_url']} and {b['meeting_url']})")
 print(f"REPRODUCED Layer 1: applicants A and B were both given {a['meeting_url']}")
@@ -125,7 +137,7 @@ print(f"REPRODUCED Layer 1: applicants A and B were both given {a['meeting_url']
 print("=== [2] Layer 2: the history shows other applicants' display names ===")
 join(a, name_a, token=A)
 join(b, name_b, token=B)
-g = book(B, "am")
+g = book(B, SLOT)
 join(g, name_g, guest=g["guest_code"])
 st, h = history(A, a)
 if st != 200 or not isinstance(h, dict):
@@ -143,6 +155,8 @@ if st != 200:
 st, h = history(B, b)
 if st != 200 or name_a not in text_of(h):
     stop(f"expected applicant B to keep reading the history after being removed, got HTTP {st}")
+used = {bk["booking_id"] for bk in (a, b, g)}
+require_no_open_interview(B, b["room_id"])
 print("  applicant B still read the history after being removed from the meeting")
 for bk in (a, b, g):
     st, _ = call("POST", f"/api/staff/bookings/{bk['booking_id']}/end", token=STAFF)
@@ -151,6 +165,7 @@ for bk in (a, b, g):
 st, h = history(A, a)
 if st != 200 or name_b not in text_of(h):
     stop(f"expected applicant A to keep reading the history after the interview ended, got HTTP {st}")
+require_no_open_interview(A, a["room_id"])
 print("REPRODUCED Layer 3: the history was still readable after removal and after the interview ended")
 
 print("=== [4] Layer 4: nothing records who could read which meeting ===")
